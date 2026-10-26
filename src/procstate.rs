@@ -102,8 +102,12 @@ fn tree(leader: i32) -> Vec<i32> {
     out
 }
 
+/// The PTY's foreground process group. `None` once the session has no
+/// foreground group: the kernel then reports 0, and signalling group 0 would
+/// hit ptyd's own group.
 pub fn foreground_pgrp(master: &OwnedFd) -> Option<i32> {
-    nix::unistd::tcgetpgrp(master.as_fd()).ok().map(|p| p.as_raw())
+    let pgrp = nix::unistd::tcgetpgrp(master.as_fd()).ok()?.as_raw();
+    (pgrp > 1 && pgrp != nix::unistd::getpgrp().as_raw()).then_some(pgrp)
 }
 
 pub fn foreground(master: &OwnedFd, leader: i32) -> Option<Foreground> {

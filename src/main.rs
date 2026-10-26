@@ -1,13 +1,3 @@
-mod keys;
-mod procstate;
-mod pty;
-mod render;
-mod screen;
-mod server;
-mod session;
-mod view;
-mod wait;
-
 use std::path::PathBuf;
 
 use anyhow::Result;
@@ -31,7 +21,7 @@ async fn main() -> Result<()> {
     let args: Vec<String> = std::env::args().skip(1).collect();
     match args.first().map(String::as_str) {
         None | Some("mcp") => {
-            let server = server::Ptyd::new(state_dir());
+            let server = ptyd::server::Ptyd::new(state_dir());
             let running = server.serve(rmcp::transport::stdio()).await?;
             running.waiting().await?;
             Ok(())

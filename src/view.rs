@@ -225,8 +225,10 @@ pub fn full(snap: &Snapshot, st: &Status) -> String {
         None => out.push_str("(screen is blank)\n"),
         Some(last) => {
             push_rows(&mut out, snap, 0..=last, true);
-            if last + 1 < snap.lines.len() {
-                let width = number_width(snap.lines.len());
+            let width = number_width(snap.lines.len());
+            if last + 2 == snap.lines.len() {
+                writeln!(out, "{:>width$}│ (row {} blank)", last + 2, last + 2).unwrap();
+            } else if last + 2 < snap.lines.len() {
                 writeln!(out, "{:>width$}│ (rows {}-{} blank)", last + 2, last + 2, snap.lines.len()).unwrap();
             }
         }
