@@ -128,12 +128,11 @@ pub fn highlights(snap: &Snapshot) -> Vec<String> {
     // Join pieces of one highlight split by a small gap ("2" and "banana").
     let mut merged: Vec<Segment> = Vec::new();
     for seg in found {
-        if let Some(prev) = merged.last_mut() {
-            if prev.row == seg.row && prev.bg == seg.bg && seg.first <= prev.last + 4 {
+        if let Some(prev) = merged.last_mut()
+            && prev.row == seg.row && prev.bg == seg.bg && seg.first <= prev.last + 4 {
                 prev.last = seg.last;
                 continue;
             }
-        }
         merged.push(seg);
     }
     let total = merged.len();

@@ -151,27 +151,26 @@ pub fn wait(session: &Session, until: &Until, timeout: Duration) -> Result<Outco
                     }
                 }
                 // Return once the frame that matched has finished drawing.
-                if let Some(at) = matched_at {
-                    if frame_done || now.duration_since(at) > Duration::from_millis(300) {
+                if let Some(at) = matched_at
+                    && (frame_done || now.duration_since(at) > Duration::from_millis(300)) {
                         return finish(true, format!("{} after {:.1}s", until.describe(), elapsed.as_secs_f64()));
                     }
-                }
-                if let Some(exit) = &exit {
-                    if quiet >= BASE_QUIET && matched_at.is_none() {
+                if let Some(exit) = &exit
+                    && quiet >= BASE_QUIET && matched_at.is_none() {
                         return finish(false, format!("{exit} before {}", until.describe()));
                     }
-                }
             }
             Until::Exit => {
-                if let Some(exit) = &exit {
-                    if quiet >= BASE_QUIET {
+                if let Some(exit) = &exit
+                    && quiet >= BASE_QUIET {
                         return finish(true, exit.clone());
                     }
-                }
             }
             Until::Foreground(name) => {
-                if exit.is_some() && quiet >= BASE_QUIET {
-                    return finish(false, format!("{} before foreground {name}", exit.unwrap()));
+                if let Some(exit) = &exit
+                    && quiet >= BASE_QUIET
+                {
+                    return finish(false, format!("{exit} before foreground {name}"));
                 }
                 if frame_done {
                     let fg = session.foreground();

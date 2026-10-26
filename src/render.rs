@@ -103,7 +103,7 @@ pub fn png(snap: &Snapshot, path: &Path) -> Result<()> {
     let width = cols * f.cell_w + 2 * PAD;
     let height = rows * f.cell_h + 2 * PAD;
     let mut img = vec![0u8; width * height * 3];
-    for px in img.chunks_exact_mut(3) {
+    for px in img.as_chunks_mut::<3>().0 {
         px.copy_from_slice(&[snap.default_bg.0, snap.default_bg.1, snap.default_bg.2]);
     }
     let fill = |img: &mut Vec<u8>, x0: usize, y0: usize, w: usize, h: usize, c: Rgb| {

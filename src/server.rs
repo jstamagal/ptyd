@@ -454,11 +454,10 @@ impl Ptyd {
         let limit = timeout(args.timeout_ms);
         let mode = args.view.unwrap_or_else(|| "diff".into());
         blocking(move || {
-            if let Some(exit) = session.exit() {
-                if session.live.lock().unwrap().hung_up {
+            if let Some(exit) = session.exit()
+                && session.live.lock().unwrap().hung_up {
                     return fail(format!("session {} has ended ({exit}); input goes nowhere", session.name));
                 }
-            }
             let sent = run_steps(&session, steps);
             match wait::wait(&session, &until, limit) {
                 Ok(outcome) => {

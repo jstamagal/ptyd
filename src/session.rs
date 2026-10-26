@@ -384,11 +384,10 @@ impl Worker {
                 let (_, op) = ops.pop_front().unwrap();
                 let mut bytes = Vec::new();
                 let res = self.encode(&mut term, &op, &mut key_encoder, &mut mouse_encoder, &mut bytes);
-                if let Err(e) = res {
-                    if let Some(w) = waits.iter_mut().find(|w| w.target > ops_done) {
+                if let Err(e) = res
+                    && let Some(w) = waits.iter_mut().find(|w| w.target > ops_done) {
                         w.errors.push(e);
                     }
-                }
                 if !bytes.is_empty() {
                     let shown = String::from_utf8_lossy(&bytes).into_owned();
                     self.record("i", &shown);
@@ -418,8 +417,8 @@ impl Worker {
                 }
             }
 
-            if !exited {
-                if let Ok(Some(status)) = self.child.try_wait() {
+            if !exited
+                && let Ok(Some(status)) = self.child.try_wait() {
                     exited = true;
                     let desc = match (status.code(), status.signal()) {
                         (Some(code), _) => format!("exit {code}"),
@@ -431,7 +430,6 @@ impl Worker {
                     };
                     self.live.lock().unwrap().exit = Some(desc);
                 }
-            }
 
             let timeout_ms = match ops.front() {
                 Some((due, _)) => due.saturating_duration_since(now).as_millis().min(100) as u16,
@@ -798,7 +796,6 @@ fn snapshot<'a>(
     }
     out.cursor_visible = snap.cursor_visible()?;
     out.cursor = snap.cursor_viewport()?.map(|c| (c.y, c.x));
-    drop(snap);
 
     out.title = term.title().unwrap_or("").to_string();
     out.pwd = term.pwd().unwrap_or("").to_string();
