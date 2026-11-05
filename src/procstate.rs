@@ -42,6 +42,7 @@ pub struct Foreground {
 }
 
 const INPUT_WCHANS: &[&str] = &[
+    "poll_schedule_timeout",
     "do_select",
     "core_sys_select",
     "do_pselect",
@@ -144,7 +145,9 @@ pub fn foreground(master: &OwnedFd, leader: i32) -> Option<Foreground> {
                 _ => {
                     let wchan = fs::read_to_string(path.join("wchan")).unwrap_or_default();
                     let wchan = wchan.trim();
-                    if INPUT_WCHANS.contains(&wchan) {
+                    // Compilers rename symbols per kernel build: foo.constprop.0, foo.isra.0.
+                    let symbol = wchan.split('.').next().unwrap_or(wchan);
+                    if INPUT_WCHANS.contains(&symbol) {
                         if syscall_number(&path).is_some_and(|n| WRITE_SYSCALLS.contains(&n)) {
                             busy = true;
                             continue;
