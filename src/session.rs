@@ -497,7 +497,13 @@ impl Worker {
             }
             loop {
                 match self.rx.try_recv() {
-                    Ok(Cmd::Input(new_ops, reply)) => {
+                    Ok(Cmd::Input(mut new_ops, reply)) => {
+                        // A lone Escape last: the program reads it as Escape
+                        // only once its escape timeout passes, so the input
+                        // is not done until then.
+                        if matches!(new_ops.last(), Some(Op::Key(chord)) if chord.is_plain_escape()) {
+                            new_ops.push(Op::Pause(ESCAPE_GAP));
+                        }
                         let mut at = next_free.max(Instant::now());
                         for op in new_ops {
                             let gap = match &op {

@@ -176,3 +176,14 @@ fn quiet_counts_from_the_input_not_from_older_output() {
     let out = wait::wait(&s, &Until::Quiet(Duration::from_millis(150)), Duration::from_secs(5)).unwrap();
     assert!(out.snapshot.text().contains("DONE-2"), "{}", out.snapshot.text());
 }
+
+#[test]
+fn a_final_escape_has_landed_when_input_returns() {
+    let s = start("esc", "vim -u DEFAULTS");
+    settle(&s);
+    s.input(vec![key("i"), text("typed"), key("esc")]).unwrap();
+    let out = settle(&s);
+    let shown = out.snapshot.text();
+    assert!(!shown.contains("INSERT") && !shown.contains("^["), "{shown}");
+    assert!(out.snapshot.cursor_visible, "{shown}");
+}
