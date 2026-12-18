@@ -45,6 +45,18 @@ spend hours poking at a CLI or TUI to find the bugs a test suite never sees.
 | `term_list` | Sessions, their foreground program and recording directory. |
 | `term_stop` | Signal and forget a session; the recording stays. |
 
+## Without MCP
+
+`ptyd session` drives one session over JSON lines on stdin/stdout: the first
+line starts it (`{"start": {"argv": [...], "cwd", "dir", ...}}`), then `do`,
+`wait`, `view`, `screenshot`, `status` and `stop` take the same arguments as
+the tools; each request gets one reply line `{"ok", "text", "exit"}`. End of
+input stops the session. The protocol is documented in `src/stdio.rs`.
+
+The crate without its default `mcp` feature is the engine alone. js builds it
+that way as its terminal engine (`js-term`, behind js's `terminal_session`
+and `terminal_snapshot` tools).
+
 ## Install
 
 ```sh
@@ -58,7 +70,8 @@ settle check reads `/proc`.
 
 ## Tests
 
-`just test` runs the key parser tests and `tests/terminal.rs`, which drives
+`just test` runs the key parser tests, `tests/stdio.rs` (the JSON-lines
+mode end to end) and `tests/terminal.rs`, which drives
 bash, vim, dialog and python3 through the cases that broke earlier drivers:
 ^C reaching the foreground job, `/dev/tty`, arrows in application cursor mode,
 terminal query answers, output draining with nobody reading, leaving vim

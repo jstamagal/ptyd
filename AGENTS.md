@@ -23,9 +23,17 @@ Stamagal. One machine (Linux), no other users.
 - `src/procstate.rs` reads the foreground group's state from `/proc`.
 - `src/wait.rs` is settle and the other waits.
 - `src/view.rs` is the text a model reads; `src/render.rs` the PNG.
+- `src/tool.rs` is what the tools do (arguments, steps, views,
+  screenshots), whatever carries them.
 - `src/server.rs` is the MCP tools; their descriptions and the server
-  instructions are what a model sees.
+  instructions are what a model sees. It and the `ptyd` binary are the
+  `mcp` feature (default).
+- `src/stdio.rs` is one session over JSON lines (`ptyd session`). js builds
+  this crate without `mcp` as its terminal engine (`js-term`, js's
+  `rust/term`, pinned by js's Cargo.lock): a change to the protocol is a
+  change to js's `js/toolkit/terminal.py` too.
 - `tests/terminal.rs` runs real programs; it needs bash, vim, dialog, python3.
+  `tests/stdio.rs` drives the JSON-lines mode.
 
 ## Rules
 

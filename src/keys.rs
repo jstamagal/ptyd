@@ -150,7 +150,12 @@ pub fn parse(spec: &str) -> Result<Chord, String> {
         return Ok(Chord { mods, key, text, unshifted, spec: spec.to_string() });
     }
 
-    let c = last.chars().next().ok_or("empty key")?;
+    let mut c = last.chars().next().ok_or("empty key")?;
+    // Ctrl has no capitals: `ctrl-R` is the Ctrl-R a terminal sends for
+    // either case, and Shift is only there when written (`ctrl-shift-r`).
+    if mods.contains(Mods::CTRL) && c.is_ascii_uppercase() {
+        c = c.to_ascii_lowercase();
+    }
     let (key, unshifted, needs_shift) = char_key(c);
     if needs_shift {
         mods |= Mods::SHIFT;
@@ -176,6 +181,12 @@ mod tests {
         assert_eq!((c.key, c.mods), (Key::Minus, Mods::CTRL));
         let c = parse("f12").unwrap();
         assert_eq!(c.key, Key::F12);
+        let c = parse("ctrl-R").unwrap();
+        assert_eq!((c.key, c.mods), (Key::R, Mods::CTRL));
+        let c = parse("ctrl-shift-r").unwrap();
+        assert_eq!((c.key, c.mods), (Key::R, Mods::CTRL | Mods::SHIFT));
+        let c = parse("alt-X").unwrap();
+        assert_eq!((c.key, c.mods), (Key::X, Mods::ALT | Mods::SHIFT));
         let c = parse("?").unwrap();
         assert_eq!((c.key, c.mods), (Key::Slash, Mods::SHIFT));
         assert!(parse("ctrl-banana").is_err());

@@ -30,7 +30,7 @@ use nix::unistd::Pid;
 
 use crate::keys::Chord;
 use crate::procstate::{self, Foreground};
-use crate::pty;
+use crate::pty::{self, Spec};
 use crate::screen::{CellInfo, Rgb, Snapshot};
 
 const DEFAULT_FG: RgbColor = RgbColor { r: 0xdd, g: 0xdd, b: 0xdd };
@@ -97,17 +97,11 @@ pub struct Session {
 }
 
 impl Session {
-    pub fn start(
-        name: &str,
-        command: &str,
-        cwd: PathBuf,
-        env: &[(String, String)],
-        cols: u16,
-        rows: u16,
-        dir: PathBuf,
-    ) -> Result<Arc<Session>> {
+    /// Run `spec` on a new PTY; the recording and screenshots go in `dir`.
+    pub fn start(name: &str, spec: Spec, dir: PathBuf) -> Result<Arc<Session>> {
         std::fs::create_dir_all(&dir).with_context(|| format!("create {}", dir.display()))?;
-        let spawned = pty::spawn(command, &cwd, env, cols, rows)?;
+        let spawned = pty::spawn(&spec)?;
+        let Spec { command, cwd, cols, rows, .. } = spec;
         let pid = spawned.child.id() as i32;
         let master = Arc::new(spawned.master);
         let (wake_r, wake_w) = nix::unistd::pipe2(nix::fcntl::OFlag::O_CLOEXEC | nix::fcntl::OFlag::O_NONBLOCK)?;
@@ -122,7 +116,7 @@ impl Session {
             hung_up: false,
             thread_done: false,
         }));
-        let cast = open_cast(&dir.join("session.cast"), cols, rows, command);
+        let cast = open_cast(&dir.join("session.cast"), cols, rows, &command);
         let thread = Worker {
             master: master.clone(),
             child: spawned.child,
@@ -140,7 +134,7 @@ impl Session {
             .context("spawn session thread")?;
         Ok(Arc::new(Session {
             name: name.to_string(),
-            command: command.to_string(),
+            command,
             cwd,
             pid,
             dir,

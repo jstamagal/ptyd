@@ -7,6 +7,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use ptyd::keys;
+use ptyd::pty::Spec;
 use ptyd::session::{Op, Session};
 use ptyd::wait::{self, Until};
 
@@ -18,7 +19,7 @@ fn scratch(name: &str) -> PathBuf {
 
 fn start(name: &str, command: &str) -> Arc<Session> {
     let dir = scratch(name);
-    Session::start(name, command, dir.clone(), &[], 80, 24, dir.join("rec")).unwrap()
+    Session::start(name, Spec::shell(command, dir.clone(), vec![], 80, 24), dir.join("rec")).unwrap()
 }
 
 fn settle(s: &Session) -> wait::Outcome {
@@ -61,16 +62,8 @@ fn programs_can_open_dev_tty() {
 fn arrows_follow_application_cursor_mode() {
     let dir = scratch("dialog");
     let pick = dir.join("pick");
-    let s = Session::start(
-        "dialog",
-        &format!("dialog --menu Pick 12 40 3 1 apple 2 banana 3 cherry 2>{}", pick.display()),
-        dir.clone(),
-        &[],
-        80,
-        24,
-        dir.join("rec"),
-    )
-    .unwrap();
+    let command = format!("dialog --menu Pick 12 40 3 1 apple 2 banana 3 cherry 2>{}", pick.display());
+    let s = Session::start("dialog", Spec::shell(&command, dir.clone(), vec![], 80, 24), dir.join("rec")).unwrap();
     let first = settle(&s);
     assert!(first.snapshot.modes.contains(&"app-cursor"));
     s.input(vec![key("down"), key("enter")]).unwrap();
@@ -99,7 +92,8 @@ print("\nANSWERED " + " ".join(got))
 "#,
     )
     .unwrap();
-    let s = Session::start("queries", &format!("python3 {}", script.display()), dir.clone(), &[], 80, 24, dir.join("rec")).unwrap();
+    let command = format!("python3 {}", script.display());
+    let s = Session::start("queries", Spec::shell(&command, dir.clone(), vec![], 80, 24), dir.join("rec")).unwrap();
     let out = until_text(&s, "ANSWERED");
     let line = out.snapshot.lines.iter().find(|l| l.starts_with("ANSWERED")).unwrap().clone();
     assert_eq!(line, "ANSWERED DA1 CPR DSR XTVERSION OSC11 DECRQM KITTY");
@@ -109,16 +103,8 @@ print("\nANSWERED " + " ".join(got))
 fn output_drains_while_nobody_is_looking() {
     let dir = scratch("flood");
     let done = dir.join("done");
-    let s = Session::start(
-        "flood",
-        &format!("seq 1 200000; touch {}; sleep 30", done.display()),
-        dir.clone(),
-        &[],
-        80,
-        24,
-        dir.join("rec"),
-    )
-    .unwrap();
+    let command = format!("seq 1 200000; touch {}; sleep 30", done.display());
+    let s = Session::start("flood", Spec::shell(&command, dir.clone(), vec![], 80, 24), dir.join("rec")).unwrap();
     let start = Instant::now();
     while !done.exists() && start.elapsed() < Duration::from_secs(10) {
         std::thread::sleep(Duration::from_millis(20));
@@ -160,4 +146,23 @@ fn settle_does_not_count_a_sleeping_job_as_idle() {
     let out = wait::wait(&s, &Until::Settle, Duration::from_millis(700)).unwrap();
     assert!(!out.met);
     assert!(out.reason.contains("sleeping"), "{}", out.reason);
+}
+
+#[test]
+fn an_argv_spec_runs_in_exactly_its_environment() {
+    let dir = scratch("argv");
+    let spec = Spec {
+        argv: vec!["/bin/sh".into(), "-c".into(), "echo \"A=$A B=${B-unset} TERM=$TERM TMUX=${TMUX-unset}\"; sleep 5".into()],
+        command: "env probe".into(),
+        cwd: dir.clone(),
+        base_env: Some(vec![("A".into(), "from-base".into()), ("PATH".into(), "/usr/bin:/bin".into()), ("TMUX".into(), "x".into())]),
+        env: vec![],
+        cols: 80,
+        rows: 24,
+    };
+    // SAFETY: the test sets a variable the spawned program must not see.
+    unsafe { std::env::set_var("B", "from-ptyd") };
+    let s = Session::start("argv", spec, dir.join("rec")).unwrap();
+    let out = until_text(&s, "A=");
+    assert!(out.snapshot.text().contains("A=from-base B=unset TERM=xterm-256color TMUX=unset"), "{}", out.snapshot.text());
 }

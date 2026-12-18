@@ -3,25 +3,17 @@
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
 
 use base64::Engine;
-use nix::sys::signal::Signal;
-use regex::Regex;
 use rmcp::handler::server::{router::tool::ToolRouter, wrapper::Parameters};
 use rmcp::model::{CallToolResult, ContentBlock, Implementation, ServerCapabilities, ServerConfig};
 use rmcp::{ServerHandler, tool, tool_handler, tool_router};
 use schemars::JsonSchema;
 use serde::Deserialize;
 
-use crate::keys;
-use crate::session::{Button, Op, Session};
-use crate::view::{self, Status};
-use crate::wait::{self, Until};
-use crate::render;
-
-const DEFAULT_TIMEOUT_MS: u64 = 10_000;
-const MAX_TIMEOUT_MS: u64 = 600_000;
+use crate::pty::Spec;
+use crate::session::Session;
+use crate::tool::{self, Action, UntilArg, parse_signal, timeout};
 
 const INSTRUCTIONS: &str = "\
 Drive terminal programs the way a person at a real terminal would. Every \
@@ -46,47 +38,6 @@ sleep. A program waiting on the network also looks idle, so when you expect \
 slow work (a model reply, a build), wait for text that shows it finished: \
 until {\"text\": \"> \"} or {\"regex\": \"...\"}.";
 
-#[derive(Debug, Deserialize, JsonSchema, Default)]
-pub struct UntilArg {
-    /// Wait until this text is on screen (or gone, with `gone`).
-    pub text: Option<String>,
-    /// Wait until this regex matches the screen text (or stops matching, with `gone`).
-    pub regex: Option<String>,
-    /// Wait for the text or regex to disappear instead.
-    #[serde(default)]
-    pub gone: bool,
-    /// Wait until the program exits.
-    #[serde(default)]
-    pub exit: bool,
-    /// Wait until this program (by process name, e.g. "bash") is in the foreground.
-    pub foreground: Option<String>,
-    /// Wait until there has been no output for this many milliseconds.
-    pub quiet_ms: Option<u64>,
-}
-
-impl UntilArg {
-    fn parse(arg: Option<UntilArg>) -> Result<Until, String> {
-        let Some(u) = arg else { return Ok(Until::Settle) };
-        if let Some(text) = u.text {
-            return Ok(Until::Text { needle: text, gone: u.gone });
-        }
-        if let Some(re) = u.regex {
-            let re = Regex::new(&re).map_err(|e| format!("bad regex: {e}"))?;
-            return Ok(Until::Regex { re, gone: u.gone });
-        }
-        if u.exit {
-            return Ok(Until::Exit);
-        }
-        if let Some(name) = u.foreground {
-            return Ok(Until::Foreground(name));
-        }
-        if let Some(ms) = u.quiet_ms {
-            return Ok(Until::Quiet(Duration::from_millis(ms)));
-        }
-        Ok(Until::Settle)
-    }
-}
-
 #[derive(Debug, Deserialize, JsonSchema)]
 pub struct StartArgs {
     /// Shell command to run (passed to bash -c), e.g. "vim notes.txt" or "just run".
@@ -105,60 +56,6 @@ pub struct StartArgs {
     pub until: Option<UntilArg>,
     /// Give up waiting after this many milliseconds (default 10000).
     pub timeout_ms: Option<u64>,
-}
-
-#[derive(Debug, Deserialize, JsonSchema)]
-pub struct ClickArg {
-    /// Row, counted from 1.
-    pub row: Option<u16>,
-    /// Column, counted from 1.
-    pub col: Option<u16>,
-    /// Click the middle of the first place this text appears instead.
-    pub text: Option<String>,
-    /// left (default), middle or right.
-    pub button: Option<String>,
-    /// 2 for a double click.
-    pub count: Option<u8>,
-}
-
-#[derive(Debug, Deserialize, JsonSchema)]
-pub struct ScrollArg {
-    /// "up" or "down".
-    pub direction: String,
-    /// Wheel steps (default 3).
-    pub count: Option<u16>,
-    pub row: Option<u16>,
-    pub col: Option<u16>,
-}
-
-#[derive(Debug, Deserialize, JsonSchema)]
-pub struct ResizeArg {
-    pub cols: u16,
-    pub rows: u16,
-}
-
-/// One input step. Give exactly one field.
-#[derive(Debug, Deserialize, JsonSchema)]
-pub struct Action {
-    /// Literal text, typed as is. A newline is Enter. Nothing in it is parsed.
-    pub text: Option<String>,
-    /// One key chord: "enter", "esc", "tab", "shift-tab", "ctrl-r", "alt-x", "C-x",
-    /// "up", "pgdn", "f5", "ctrl-alt-delete", or a single character.
-    pub key: Option<String>,
-    /// Several chords pressed in order, e.g. ["down", "down", "enter"].
-    pub keys: Option<Vec<String>>,
-    /// Text pasted as one bracketed paste when the program supports it.
-    pub paste: Option<String>,
-    /// Mouse click.
-    pub click: Option<ClickArg>,
-    /// Mouse wheel.
-    pub scroll: Option<ScrollArg>,
-    /// Change the terminal size.
-    pub resize: Option<ResizeArg>,
-    /// Send a signal to the foreground program: INT, TERM, KILL, TSTP, QUIT, HUP, CONT, WINCH, USR1, USR2.
-    pub signal: Option<String>,
-    /// Pause this many milliseconds before the next step.
-    pub pause_ms: Option<u64>,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -222,145 +119,16 @@ fn fail(s: impl Into<String>) -> CallToolResult {
     CallToolResult::error(vec![ContentBlock::text(s.into())])
 }
 
-fn parse_signal(name: &str) -> Result<Signal, String> {
-    let upper = name.trim().to_ascii_uppercase();
-    let full = if upper.starts_with("SIG") { upper } else { format!("SIG{upper}") };
-    full.parse::<Signal>().map_err(|_| format!("unknown signal {name:?}"))
-}
-
-fn timeout(ms: Option<u64>) -> Duration {
-    Duration::from_millis(ms.unwrap_or(DEFAULT_TIMEOUT_MS).min(MAX_TIMEOUT_MS))
+fn reply(result: Result<String, String>) -> CallToolResult {
+    match result {
+        Ok(out) => text(out),
+        Err(e) => fail(e),
+    }
 }
 
 /// Run blocking session work off the async executor.
 async fn blocking<T: Send + 'static>(f: impl FnOnce() -> T + Send + 'static) -> T {
     tokio::task::spawn_blocking(f).await.expect("blocking task panicked")
-}
-
-fn render_view(session: &Session, outcome: &wait::Outcome, mode: &str) -> String {
-    let exit = session.exit();
-    let st = Status {
-        name: &session.name,
-        foreground: outcome.foreground.as_ref(),
-        exit: exit.as_deref(),
-        reason: Some(&outcome.reason),
-    };
-    let mut last = session.last_lines.lock().unwrap();
-    let out = match mode {
-        "none" => view::status(&outcome.snapshot, &st),
-        "full" => view::full(&outcome.snapshot, &st),
-        _ => view::diff(last.as_deref(), &outcome.snapshot, &st),
-    };
-    *last = Some(outcome.snapshot.lines.clone());
-    out
-}
-
-fn build_ops(session: &Session, actions: Vec<Action>) -> Result<Vec<Step>, String> {
-    let mut steps = Vec::new();
-    for (i, a) in actions.into_iter().enumerate() {
-        let n = i + 1;
-        let given = [
-            a.text.is_some(),
-            a.key.is_some(),
-            a.keys.is_some(),
-            a.paste.is_some(),
-            a.click.is_some(),
-            a.scroll.is_some(),
-            a.resize.is_some(),
-            a.signal.is_some(),
-            a.pause_ms.is_some(),
-        ]
-        .iter()
-        .filter(|g| **g)
-        .count();
-        if given != 1 {
-            return Err(format!("action {n}: give exactly one of text, key, keys, paste, click, scroll, resize, signal, pause_ms"));
-        }
-        if let Some(t) = a.text {
-            steps.push(Step::Op(Op::Text(t)));
-        } else if let Some(k) = a.key {
-            steps.push(Step::Op(Op::Key(keys::parse(&k).map_err(|e| format!("action {n}: {e}"))?)));
-        } else if let Some(ks) = a.keys {
-            for k in ks {
-                steps.push(Step::Op(Op::Key(keys::parse(&k).map_err(|e| format!("action {n}: {e}"))?)));
-            }
-        } else if let Some(p) = a.paste {
-            steps.push(Step::Op(Op::Paste(p)));
-        } else if let Some(c) = a.click {
-            let button = match c.button.as_deref().unwrap_or("left") {
-                "left" => Button::Left,
-                "middle" => Button::Middle,
-                "right" => Button::Right,
-                other => return Err(format!("action {n}: unknown button {other:?}")),
-            };
-            let count = c.count.unwrap_or(1);
-            if let Some(t) = c.text {
-                steps.push(Step::ClickText { text: t, button, count });
-            } else {
-                let (Some(row), Some(col)) = (c.row, c.col) else {
-                    return Err(format!("action {n}: click needs row and col, or text"));
-                };
-                steps.push(Step::Op(Op::Click { row: row.saturating_sub(1), col: col.saturating_sub(1), button, count }));
-            }
-        } else if let Some(s) = a.scroll {
-            let up = match s.direction.as_str() {
-                "up" => true,
-                "down" => false,
-                other => return Err(format!("action {n}: scroll direction must be up or down, not {other:?}")),
-            };
-            steps.push(Step::Op(Op::Scroll {
-                row: s.row.unwrap_or(1).saturating_sub(1),
-                col: s.col.unwrap_or(1).saturating_sub(1),
-                up,
-                count: s.count.unwrap_or(3),
-            }));
-        } else if let Some(r) = a.resize {
-            if r.cols == 0 || r.rows == 0 || r.cols > 500 || r.rows > 300 {
-                return Err(format!("action {n}: size must be 1-500 cols by 1-300 rows"));
-            }
-            steps.push(Step::Op(Op::Resize { cols: r.cols, rows: r.rows }));
-        } else if let Some(sig) = a.signal {
-            steps.push(Step::Signal(parse_signal(&sig).map_err(|e| format!("action {n}: {e}"))?));
-        } else if let Some(ms) = a.pause_ms {
-            steps.push(Step::Op(Op::Pause(Duration::from_millis(ms.min(60_000)))));
-        }
-    }
-    let _ = session;
-    Ok(steps)
-}
-
-enum Step {
-    Op(Op),
-    ClickText { text: String, button: Button, count: u8 },
-    Signal(Signal),
-}
-
-fn run_steps(session: &Session, steps: Vec<Step>) -> Result<(), String> {
-    let mut batch = Vec::new();
-    let flush = |batch: &mut Vec<Op>| -> Result<(), String> {
-        if batch.is_empty() {
-            return Ok(());
-        }
-        session.input(std::mem::take(batch)).map_err(|e| e.to_string())
-    };
-    for step in steps {
-        match step {
-            Step::Op(op) => batch.push(op),
-            Step::ClickText { text, button, count } => {
-                flush(&mut batch)?;
-                let snap = session.snapshot().map_err(|e| e.to_string())?;
-                let Some(&(row, first, last)) = snap.find(&text).first() else {
-                    return Err(format!("click: {text:?} is not on screen"));
-                };
-                batch.push(Op::Click { row, col: (first + last) / 2, button, count });
-            }
-            Step::Signal(sig) => {
-                flush(&mut batch)?;
-                session.signal(sig).map_err(|e| e.to_string())?;
-            }
-        }
-    }
-    flush(&mut batch)
 }
 
 impl Ptyd {
@@ -418,21 +186,14 @@ impl Ptyd {
         let env: Vec<(String, String)> = args.env.unwrap_or_default().into_iter().collect();
         let stamp = chrono_stamp();
         let dir = self.state_dir.join(format!("{stamp}-{}-{name}", std::process::id()));
-        let session = match Session::start(&name, &args.command, cwd, &env, cols, rows, dir) {
+        let spec = Spec::shell(&args.command, cwd, env, cols, rows);
+        let session = match Session::start(&name, spec, dir) {
             Ok(s) => s,
             Err(e) => return fail(format!("could not start: {e:#}")),
         };
         self.sessions.lock().unwrap().insert(name.clone(), session.clone());
         let limit = timeout(args.timeout_ms);
-        blocking(move || match wait::wait(&session, &until, limit) {
-            Ok(outcome) => {
-                let mut out = render_view(&session, &outcome, "full");
-                out.push_str(&format!("recording: {}\n", session.dir.join("session.cast").display()));
-                text(out)
-            }
-            Err(e) => fail(format!("{e:#}")),
-        })
-        .await
+        blocking(move || reply(tool::started(&session, &until, limit))).await
     }
 
     #[tool(description = "Send input to a session, in order: text, keys, paste, mouse click or \
@@ -447,30 +208,13 @@ impl Ptyd {
             Ok(u) => u,
             Err(e) => return fail(e),
         };
-        let steps = match build_ops(&session, args.actions) {
+        let steps = match tool::build_steps(args.actions) {
             Ok(s) => s,
             Err(e) => return fail(e),
         };
         let limit = timeout(args.timeout_ms);
         let mode = args.view.unwrap_or_else(|| "diff".into());
-        blocking(move || {
-            if let Some(exit) = session.exit()
-                && session.live.lock().unwrap().hung_up {
-                    return fail(format!("session {} has ended ({exit}); input goes nowhere", session.name));
-                }
-            let sent = run_steps(&session, steps);
-            match wait::wait(&session, &until, limit) {
-                Ok(outcome) => {
-                    let out = render_view(&session, &outcome, &mode);
-                    match sent {
-                        Ok(()) => text(out),
-                        Err(e) => fail(format!("input error: {e}\n{out}")),
-                    }
-                }
-                Err(e) => fail(format!("{e:#}")),
-            }
-        })
-        .await
+        blocking(move || reply(tool::act(&session, steps, &until, limit, &mode))).await
     }
 
     #[tool(description = "Wait for a session to reach a state (settle, text, regex, exit, foreground \
@@ -486,11 +230,7 @@ impl Ptyd {
         };
         let limit = timeout(args.timeout_ms);
         let mode = args.view.unwrap_or_else(|| "diff".into());
-        blocking(move || match wait::wait(&session, &until, limit) {
-            Ok(outcome) => text(render_view(&session, &outcome, &mode)),
-            Err(e) => fail(format!("{e:#}")),
-        })
-        .await
+        blocking(move || reply(tool::wait_view(&session, &until, limit, &mode))).await
     }
 
     #[tool(description = "Show a session's screen now, without waiting: full, diff since you last \
@@ -501,62 +241,7 @@ impl Ptyd {
             Err(e) => return e,
         };
         let mode = args.mode.unwrap_or_else(|| "full".into());
-        blocking(move || {
-            if mode == "scrollback" {
-                let all = match session.scrollback() {
-                    Ok(t) => t,
-                    Err(e) => return fail(format!("{e:#}")),
-                };
-                let mut lines: Vec<&str> = all.lines().collect();
-                if let Some(pattern) = &args.search {
-                    let re = match Regex::new(pattern) {
-                        Ok(r) => r,
-                        Err(e) => return fail(format!("bad regex: {e}")),
-                    };
-                    lines.retain(|l| re.is_match(l));
-                }
-                let n = args.lines.unwrap_or(200);
-                let skip = lines.len().saturating_sub(n);
-                let total = lines.len();
-                let mut out = format!("[{}] {} lines", session.name, total);
-                if skip > 0 {
-                    out.push_str(&format!(", showing the last {n}"));
-                }
-                out.push('\n');
-                for l in &lines[skip..] {
-                    out.push_str(l);
-                    out.push('\n');
-                }
-                return text(out);
-            }
-            let snapshot = match session.snapshot() {
-                Ok(s) => s,
-                Err(e) => return fail(format!("{e:#}")),
-            };
-            let outcome = wait::Outcome {
-                met: true,
-                reason: String::new(),
-                elapsed: Duration::ZERO,
-                foreground: session.foreground(),
-                snapshot,
-            };
-            let exit = session.exit();
-            let st = Status {
-                name: &session.name,
-                foreground: outcome.foreground.as_ref(),
-                exit: exit.as_deref(),
-                reason: outcome.foreground.as_ref().map(|f| f.activity.as_str()),
-            };
-            let mut last = session.last_lines.lock().unwrap();
-            let out = if mode == "diff" {
-                view::diff(last.as_deref(), &outcome.snapshot, &st)
-            } else {
-                view::full(&outcome.snapshot, &st)
-            };
-            *last = Some(outcome.snapshot.lines.clone());
-            text(out)
-        })
-        .await
+        blocking(move || reply(tool::look(&session, &mode, args.lines, args.search.as_deref()))).await
     }
 
     #[tool(description = "Take a PNG screenshot of a session's screen as the terminal draws it: \
@@ -568,28 +253,16 @@ impl Ptyd {
             Err(e) => return e,
         };
         blocking(move || {
-            let snap = match session.snapshot() {
-                Ok(s) => s,
-                Err(e) => return fail(format!("{e:#}")),
+            let (path, caption) = match tool::screenshot(&session, None) {
+                Ok(done) => done,
+                Err(e) => return fail(e),
             };
-            let n = {
-                let mut n = session.screenshots.lock().unwrap();
-                *n += 1;
-                *n
-            };
-            let path = session.dir.join(format!("screen-{n:03}.png"));
-            if let Err(e) = render::png(&snap, &path) {
-                return fail(format!("could not render: {e:#}"));
-            }
             let data = match std::fs::read(&path) {
                 Ok(d) => d,
                 Err(e) => return fail(format!("could not read {}: {e}", path.display())),
             };
             let encoded = base64::engine::general_purpose::STANDARD.encode(data);
-            CallToolResult::success(vec![
-                ContentBlock::image(encoded, "image/png"),
-                ContentBlock::text(format!("[{}] {}x{} screenshot saved to {}", session.name, snap.cols, snap.rows, path.display())),
-            ])
+            CallToolResult::success(vec![ContentBlock::image(encoded, "image/png"), ContentBlock::text(caption)])
         })
         .await
     }
@@ -605,13 +278,7 @@ impl Ptyd {
             let mut sorted = sessions;
             sorted.sort_by(|a, b| a.name.cmp(&b.name));
             for s in sorted {
-                let state = match s.exit() {
-                    Some(e) => e,
-                    None => match s.foreground() {
-                        Some(f) => format!("fg {} {}", f.comm, f.activity.as_str()),
-                        None => "running".into(),
-                    },
-                };
+                let state = tool::state(&s);
                 out.push_str(&format!(
                     "{}  {}  [{}]  up {:.0}s  {}\n",
                     s.name,
