@@ -166,3 +166,13 @@ fn an_argv_spec_runs_in_exactly_its_environment() {
     let out = until_text(&s, "A=");
     assert!(out.snapshot.text().contains("A=from-base B=unset TERM=xterm-256color TMUX=unset"), "{}", out.snapshot.text());
 }
+
+#[test]
+fn quiet_counts_from_the_input_not_from_older_output() {
+    let s = start("quiet", "bash --norc -i");
+    settle(&s);
+    std::thread::sleep(Duration::from_millis(300));
+    s.input(vec![text("sleep 0.05; echo DONE-$((1+1))\n")]).unwrap();
+    let out = wait::wait(&s, &Until::Quiet(Duration::from_millis(150)), Duration::from_secs(5)).unwrap();
+    assert!(out.snapshot.text().contains("DONE-2"), "{}", out.snapshot.text());
+}

@@ -1,5 +1,9 @@
 //! Waiting until a session reaches a state, without guessed sleeps.
 //!
+//! Quiet is counted from the later of the last output and the start of the
+//! wait, so a wait after input never ends before the program has had the
+//! quiet window to answer.
+//!
 //! "Settled" means all of: no output for the quiet window, no synchronized-
 //! output frame open, every thread in the foreground group asleep in an input
 //! wait, and the group's CPU time unchanged across two samples. The quiet
@@ -97,8 +101,10 @@ pub fn wait(session: &Session, until: &Until, timeout: Duration) -> Result<Outco
         let (quiet, need, sync, exit, bytes) = {
             let live = session.live.lock().unwrap();
             let bursts: Vec<Instant> = live.bursts.iter().copied().collect();
+            // Output from before the wait is not this wait's quiet: right
+            // after input, the program has not answered yet.
             (
-                now.duration_since(live.last_output),
+                now.duration_since(live.last_output.max(start)),
                 required_quiet(&bursts, now),
                 live.sync_output,
                 live.exit.clone(),
